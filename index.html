@@ -12,6 +12,7 @@
       --bg: #0f1419;
       --card: #1a222c;
       --accent: #38bdf8;
+      --danger: #ef4444;
       --text: #f1f5f9;
       --muted: #94a3b8;
     }
@@ -117,6 +118,7 @@
       justify-content: center;
       z-index: 50;
     }
+    .modal.center { align-items: center; padding: 20px; z-index: 70; }
     .modal.open { display: flex; }
     .sheet {
       width: 100%;
@@ -126,6 +128,15 @@
       background: var(--card);
       border-radius: 24px 24px 0 0;
       padding: 18px 18px 34px;
+    }
+    .dialog {
+      width: 100%;
+      max-width: 360px;
+      background: var(--card);
+      border-radius: 20px;
+      padding: 22px 20px;
+      text-align: center;
+      border: 1px solid rgba(255,255,255,0.08);
     }
     .sheet img.preview {
       width: 100%;
@@ -151,8 +162,12 @@
       cursor: pointer;
       margin-top: 10px;
     }
+    .btn-row { display: flex; gap: 10px; margin-top: 16px; }
+    .btn-row .btn { margin-top: 0; }
     .btn-primary { background: var(--accent); color: #04131d; }
     .btn-secondary { background: rgba(255,255,255,0.1); color: var(--text); }
+    .btn-danger { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
+    .btn-danger-solid { background: var(--danger); color: #fff; }
     input[type="text"], input[type="password"] {
       width: 100%;
       background: #0f1419;
@@ -190,6 +205,20 @@
     <div class="sheet" id="detailContent"></div>
   </div>
 
+  <!-- Модальное окно подтверждения удаления -->
+  <div class="modal center" id="confirmDeleteModal">
+    <div class="dialog">
+      <h3 style="margin:0 0 8px">Удалить фото?</h3>
+      <p style="margin:0;font-size:14px;color:var(--muted);line-height:1.45" id="confirmDeleteText">
+        Запись будет удалена из коллекции, а файл — отправлен в корзину Google Диска.
+      </p>
+      <div class="btn-row">
+        <button class="btn btn-secondary" onclick="closeModal('confirmDeleteModal')">Отмена</button>
+        <button class="btn btn-danger-solid" id="confirmDeleteBtn">Удалить</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal" id="settingsModal">
     <div class="sheet">
       <h2 style="margin-top:0">Доступ к коллекции</h2>
@@ -211,6 +240,7 @@
   <script>
     const collectionEl = document.getElementById('collection');
     const cameraInput = document.getElementById('cameraInput');
+    let pendingDeleteItem = null;
 
     function getConfig() {
       return {
@@ -283,10 +313,53 @@
           ${item.date ? `<span class="badge">📅 ${item.date}</span>` : ''}
         </div>
         <p style="line-height:1.5;font-size:14px;color:#e2e8f0;">${item.description || ''}</p>
+        <button class="btn btn-danger" id="openDeleteBtn">🗑 Удалить из коллекции</button>
         <button class="btn btn-secondary" onclick="closeModal('detailModal')">Закрыть</button>
       `;
+      document.getElementById('openDeleteBtn').onclick = () => {
+        pendingDeleteItem = item;
+        document.getElementById('confirmDeleteText').textContent =
+          `«${item.name || 'Без названия'}» будет удалён из коллекции, а файл — отправлен в корзину Google Диска.`;
+        openModal('confirmDeleteModal');
+      };
       openModal('detailModal');
     }
+
+    document.getElementById('confirmDeleteBtn').onclick = async () => {
+      if (!pendingDeleteItem) return;
+      const itemToDelete = pendingDeleteItem;
+      closeModal('confirmDeleteModal');
+
+      const cfg = getConfig();
+      const loadingText = document.getElementById('loadingText');
+      loadingText.textContent = '🗑 Удаляю...';
+      openModal('loadingModal');
+
+      try {
+        const res = await fetch(cfg.scriptUrl, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'delete',
+            token: cfg.token,
+            id: itemToDelete.id
+          })
+        });
+        const data = await res.json();
+        closeModal('loadingModal');
+
+        if (data.ok) {
+          closeModal('detailModal');
+          await loadCollection();
+        } else {
+          alert('Не удалось удалить: ' + (data.error || 'неизвестно'));
+        }
+      } catch (err) {
+        closeModal('loadingModal');
+        alert('Ошибка при удалении: ' + err.message);
+      } finally {
+        pendingDeleteItem = null;
+      }
+    };
 
     async function loadCollection() {
       const cfg = getConfig();
@@ -308,23 +381,68 @@
       }
     }
 
-    function resizeImage(file, maxSize = 1024) {
+    function loadImageFromFile(file) {
       return new Promise((resolve) => {
         const img = new Image();
         const reader = new FileReader();
         reader.onload = e => { img.src = e.target.result; };
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          let w = img.width, h = img.height;
-          if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
-          else if (h > maxSize) { w = Math.round(w * maxSize / h); h = maxSize; }
-          canvas.width = w;
-          canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
-        };
+        img.onload = () => resolve(img);
         reader.readAsDataURL(file);
       });
+    }
+
+    function resizeImage(img, maxSize = 1200) {
+      const canvas = document.createElement('canvas');
+      let w = img.width, h = img.height;
+      if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
+      else if (h > maxSize) { w = Math.round(w * maxSize / h); h = maxSize; }
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', 0.85);
+    }
+
+    // Обрезка фото строго вокруг насекомого + немного поверхности вокруг (отступ 28%)
+    function cropAroundBug(img, box2d, paddingRatio = 0.28) {
+      if (!Array.isArray(box2d) || box2d.length !== 4) {
+        return resizeImage(img, 1024);
+      }
+      const [ymin, xmin, ymax, xmax] = box2d.map(Number);
+      if ([ymin, xmin, ymax, xmax].some(isNaN)) {
+        return resizeImage(img, 1024);
+      }
+
+      const bw = ((xmax - xmin) / 1000) * img.width;
+      const bh = ((ymax - ymin) / 1000) * img.height;
+      if (bw < 10 || bh < 10) return resizeImage(img, 1024);
+
+      const cx = (((xmin + xmax) / 2) / 1000) * img.width;
+      const cy = (((ymin + ymax) / 2) / 1000) * img.height;
+
+      // Берём квадрат (или почти квадрат) вокруг жука с запасом на поверхность
+      const side = Math.max(bw, bh) * (1 + paddingRatio * 2);
+      const cropW = Math.min(img.width, Math.max(side, bw));
+      const cropH = Math.min(img.height, Math.max(side, bh));
+
+      let sx = cx - cropW / 2;
+      let sy = cy - cropH / 2;
+      if (sx < 0) sx = 0;
+      if (sy < 0) sy = 0;
+      if (sx + cropW > img.width) sx = img.width - cropW;
+      if (sy + cropH > img.height) sy = img.height - cropH;
+
+      const outSize = Math.min(1024, Math.round(Math.max(cropW, cropH)));
+      const scale = outSize / Math.max(cropW, cropH);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(cropW * scale);
+      canvas.height = Math.round(cropH * scale);
+      canvas.getContext('2d').drawImage(
+        img,
+        sx, sy, cropW, cropH,
+        0, 0, canvas.width, canvas.height
+      );
+      return canvas.toDataURL('image/jpeg', 0.88);
     }
 
     cameraInput.onchange = async (e) => {
@@ -338,15 +456,36 @@
 
       try {
         loadingText.textContent = '📸 Подготовка фото...';
-        const dataUrl = await resizeImage(file);
+        const img = await loadImageFromFile(file);
+        const analysisDataUrl = resizeImage(img, 1024);
 
-        loadingText.textContent = '🧠 Отправляю на распознавание и сохраняю...';
+        loadingText.textContent = '🧠 Ищу насекомое и определяю вид...';
+        const analyzeRes = await fetch(cfg.scriptUrl, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'analyze',
+            token: cfg.token,
+            imageBase64: analysisDataUrl,
+            mimeType: 'image/jpeg'
+          })
+        });
+        const analyzeData = await analyzeRes.json();
+        if (!analyzeData.ok) {
+          throw new Error(analyzeData.error || 'Не удалось распознать');
+        }
+
+        const info = analyzeData.info || {};
+        loadingText.textContent = '✂️ Обрезаю фото и сохраняю...';
+        const croppedDataUrl = cropAroundBug(img, info.box_2d, 0.28);
+
         const saveRes = await fetch(cfg.scriptUrl, {
           method: 'POST',
           body: JSON.stringify({
+            action: 'save',
             token: cfg.token,
-            imageBase64: dataUrl,
-            mimeType: 'image/jpeg'
+            imageBase64: croppedDataUrl,
+            mimeType: 'image/jpeg',
+            info
           })
         });
         const saveData = await saveRes.json();
@@ -356,7 +495,7 @@
           await loadCollection();
           showDetail(saveData.item);
         } else {
-          alert('Ошибка: ' + (saveData.error || 'неизвестно'));
+          alert('Ошибка сохранения: ' + (saveData.error || 'неизвестно'));
         }
       } catch (err) {
         closeModal('loadingModal');
