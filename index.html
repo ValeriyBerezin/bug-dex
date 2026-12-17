@@ -224,4 +224,147 @@
 
     document.getElementById('settingsBtn').onclick = () => {
       const cfg = getConfig();
-      document.getElementById('scriptUrlInput').value = cfg.script
+      document.getElementById('scriptUrlInput').value = cfg.scriptUrl;
+      document.getElementById('secretInput').value = cfg.token;
+      openModal('settingsModal');
+    };
+
+    document.getElementById('saveSettingsBtn').onclick = () => {
+      localStorage.setItem('bug_script_url', document.getElementById('scriptUrlInput').value.trim());
+      localStorage.setItem('bug_app_secret', document.getElementById('secretInput').value.trim());
+      closeModal('settingsModal');
+      loadCollection();
+    };
+
+    document.getElementById('addBtn').onclick = () => {
+      const cfg = getConfig();
+      if (!cfg.scriptUrl || !cfg.token) {
+        alert('Сначала введи URL скрипта и пароль доступа в настройках (⚙️).');
+        document.getElementById('settingsBtn').click();
+        return;
+      }
+      cameraInput.click();
+    };
+
+    function renderItems(items) {
+      if (!items || items.length === 0) {
+        collectionEl.innerHTML = `<div class="empty">Пока пусто.<br>Нажми <b>+</b> внизу, чтобы сфотографировать первого жука!</div>`;
+        return;
+      }
+      const grid = document.createElement('div');
+      grid.className = 'grid';
+      items.forEach(item => {
+        const tile = document.createElement('div');
+        tile.className = 'tile';
+        tile.innerHTML = `
+          <img src="${item.imageUrl}" alt="${item.name}" loading="lazy" />
+          <div class="tile-info">
+            <div class="tile-name">${item.name || 'Без названия'}</div>
+            <div class="tile-latin">${item.latin || ''}</div>
+          </div>
+        `;
+        tile.onclick = () => showDetail(item);
+        grid.appendChild(tile);
+      });
+      collectionEl.innerHTML = '';
+      collectionEl.appendChild(grid);
+    }
+
+    function showDetail(item) {
+      const dc = document.getElementById('detailContent');
+      dc.innerHTML = `
+        <img class="preview" src="${item.imageUrl}" alt="${item.name}" />
+        <h2 style="margin:0 0 4px">${item.name || 'Без названия'}</h2>
+        <div style="color:var(--muted);font-style:italic;font-size:14px;">${item.latin || ''}</div>
+        <div class="badge-row">
+          ${item.family ? `<span class="badge">🧬 ${item.family}</span>` : ''}
+          ${item.rarity ? `<span class="badge">✨ ${item.rarity}</span>` : ''}
+          ${item.danger ? `<span class="badge">⚠️ ${item.danger}</span>` : ''}
+          ${item.date ? `<span class="badge">📅 ${item.date}</span>` : ''}
+        </div>
+        <p style="line-height:1.5;font-size:14px;color:#e2e8f0;">${item.description || ''}</p>
+        <button class="btn btn-secondary" onclick="closeModal('detailModal')">Закрыть</button>
+      `;
+      openModal('detailModal');
+    }
+
+    async function loadCollection() {
+      const cfg = getConfig();
+      if (!cfg.scriptUrl || !cfg.token) {
+        collectionEl.innerHTML = `<div class="empty">Нажми <b>⚙️</b> в правом верхнем углу и введи ссылку на скрипт и пароль доступа.</div>`;
+        return;
+      }
+      try {
+        const url = `${cfg.scriptUrl}?token=${encodeURIComponent(cfg.token)}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.ok) {
+          renderItems(data.items);
+        } else {
+          collectionEl.innerHTML = `<div class="empty">Ошибка доступа: ${data.error || 'проверь пароль'}</div>`;
+        }
+      } catch (e) {
+        collectionEl.innerHTML = `<div class="empty">Не удалось загрузить коллекцию.<br>Проверь URL скрипта и интернет.</div>`;
+      }
+    }
+
+    function resizeImage(file, maxSize = 1024) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        const reader = new FileReader();
+        reader.onload = e => { img.src = e.target.result; };
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let w = img.width, h = img.height;
+          if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
+          else if (h > maxSize) { w = Math.round(w * maxSize / h); h = maxSize; }
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    cameraInput.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      cameraInput.value = '';
+
+      const cfg = getConfig();
+      const loadingText = document.getElementById('loadingText');
+      openModal('loadingModal');
+
+      try {
+        loadingText.textContent = '📸 Подготовка фото...';
+        const dataUrl = await resizeImage(file);
+
+        loadingText.textContent = '🧠 Отправляю на распознавание и сохраняю...';
+        const saveRes = await fetch(cfg.scriptUrl, {
+          method: 'POST',
+          body: JSON.stringify({
+            token: cfg.token,
+            imageBase64: dataUrl,
+            mimeType: 'image/jpeg'
+          })
+        });
+        const saveData = await saveRes.json();
+        closeModal('loadingModal');
+
+        if (saveData.ok) {
+          await loadCollection();
+          showDetail(saveData.item);
+        } else {
+          alert('Ошибка: ' + (saveData.error || 'неизвестно'));
+        }
+      } catch (err) {
+        closeModal('loadingModal');
+        alert('Не удалось сохранить: ' + err.message);
+      }
+    };
+
+    loadCollection();
+  </script>
+</body>
+</html>
